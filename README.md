@@ -42,6 +42,23 @@ dotnet run --project src/RateLimiter.Api                         # http://localh
 
 VS Code: tasks `build`, `test`, `redis on :6379`, `compose up`/`down`. Launch config `RateLimiter.Api (local, needs Redis on :6379)`.
 
+## CI and merging into main
+
+CI runs only on the owner's self-hosted runners (`[self-hosted, mbs-linux]`: a fresh Ubuntu VM per job, with Docker).
+
+- **`ci`** (`.github/workflows/ci.yml`), on every PR into `main` and every push to `main`: restore, build (warnings are errors), `dotnet test` over the whole solution (unit and integration tests; the integration tests start Redis through Testcontainers), and the gate script's own tests.
+- **`owner-approval`** (`.github/workflows/owner-approval.yml`), on PR open/push/reopen/edit and on PR comments (created, edited, deleted): runs `main`'s copy of `ci.yml` on the PR's head commit, then posts the commit status `owner-approval` as the `distributed-rate-limiter-gate` GitHub App. It is **success** only when that CI passed **and** a PR comment by `aliaksei-smaliuk` names the head commit's sha. The full sha or a prefix of at least 7 characters both count, and the sha has to stand as its own word.
+
+**To merge a PR:** wait for `ci`, review, then comment the head sha, for example `reviewed 3f1c9e2`. The full sha is on the PR's *Commits* tab, or comes from `gh pr view <n> --json headRefOid -q .headRefOid`. The gate re-runs (a few minutes, because it runs the tests again on that exact commit), and the PR becomes mergeable. Any new push changes the head sha, including *Update branch*, so it needs a new comment. Deleting or editing the approving comment re-judges the PR. Only conversation comments count; review comments don't.
+
+**`main` is protected by the ruleset `main`** (Settings → Rules), with **no bypass**, not even for admins:
+
+- every change goes through a PR, so there are no direct pushes, force pushes or deletion;
+- required status checks are `ci` from GitHub Actions and `owner-approval` from the gate App;
+- the branch must be up to date with `main` before merging.
+
+A status with the same name from any other workflow or token doesn't satisfy the rule. The App's key is a secret of the environment `owner-approval-gate`, which only `main` may use. The gate's `pull_request_target`/`issue_comment` triggers always run `main`'s copy of the workflow, so a PR can't weaken the gate or the tests it runs.
+
 ## Layout
 
 ```

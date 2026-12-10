@@ -1,0 +1,107 @@
+# Build and every test, on the owner's self-hosted runners only (label mbs-linux: a fresh
+# Ubuntu 24.04 VM per job, with Docker, so the integration tests start their own Redis through
+# Testcontainers). No secrets, read-only token.
+#
+# The `ci` check of this file's own pull_request run uses the PR's copy of this file. The gate
+# (owner-approval.yml) also calls main's copy of this file on the PR head; that call is the one
+# the `owner-approval` status carries, so a PR that weakens this file cannot pass the gate.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        description: commit to check (the gate passes the PR head)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  dotnet:
+    name: build and test
+    runs-on: [self-hosted, mbs-linux]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      # No cache: the gate runs this file in main's cache scope, and a PR must not be able to seed it.
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Docker is up (the integration tests need it)
+        run: docker info --format 'docker {{.ServerVersion}} on {{.OperatingSystem}} {{.Architecture}}'
+      - run: dotnet --info
+      - run: dotnet restore
+      # Warnings are errors (Directory.Build.props).
+      - run: dotnet build --no-restore -c Release
+      # Every test project in the solution: unit and integration. Results as TRX for the summary below.
+      - run: >-
+          dotnet test --no-build -c Release
+          --logger "console;verbosity=normal"
+          --logger trx
+          --results-directory "$RUNNER_TEMP/test-results"
+      - name: Test summary
+        if: always()
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("$RUNNER_TEMP"/test-results/*.trx)
+          if [ ${#files[@]} = 0 ]; then echo "no test results"; exit 0; fi
+          {
+            echo "| Test run | Total | Passed | Failed | Skipped |"
+            echo "|---|---|---|---|---|"
+            for f in "${files[@]}"; do
+              python3 - "$f" <<'EOF'
+          import sys, xml.etree.ElementTree as ET
+          ns = {"t": "http://microsoft.com/schemas/VisualStudio/TeamTest/2010"}
+          root = ET.parse(sys.argv[1]).getroot()
+          c = root.find("t:ResultSummary/t:Counters", ns).attrib
+          # The test assembly, from the first test's storage path (the run name is only user@host).
+          ut = root.find("t:TestDefinitions/t:UnitTest", ns)
+          name = ut.attrib["storage"].replace("\\", "/").rsplit("/", 1)[-1] if ut is not None else sys.argv[1]
+          skipped = int(c["total"]) - int(c["executed"])
+          print(f"| {name} | {c['total']} | {c['passed']} | {c['failed']} | {skipped} |")
+          EOF
+            done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  gate-script:
+    name: gate script tests
+    runs-on: [self-hosted, mbs-linux]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      # The image's own Python 3.12; the judge and its tests need the standard library only.
+      - run: python3 -m unittest discover -s .github/scripts -v
+
+  ci:
+    if: always()
+    needs: [dotnet, gate-script]
+    runs-on: [self-hosted, mbs-linux]
+    timeout-minutes: 5
+    steps:
+      - name: All checks passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || exit 1
+          done

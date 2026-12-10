@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Owner-approval judge for the `owner-approval` gate (.github/workflows/owner-approval.yml).
+
+Approved when at least one PR conversation comment, written by the owner, contains the PR's
+current head SHA: all 40 hex characters, or a prefix of at least 7 of them, standing as a word of
+its own. A comment naming an older commit approves nothing, so every push needs a fresh comment.
+
+Usage: owner_approval.py <comments.jsonl> <head_sha> <owner_login>
+  comments.jsonl: one JSON object per line, {"user": <login>, "body": <text>}, as the API returns
+  them now (an edited comment has its new body; a deleted one is gone).
+Prints a one-line verdict (fit for a commit status description). Exit 0 = approved, 1 = not, 2 = bad input.
+Standard library only, so it runs on a bare runner image.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+
+MIN_PREFIX = 7
+# A run of hex digits not glued to other word characters: "sha 1a2b3c4d." matches, "x1a2b3c4d" does not.
+_HEX_WORD = re.compile(r"(?<![0-9A-Za-z_])[0-9a-fA-F]{7,40}(?![0-9A-Za-z_])")
+_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def names_sha(body: str, head_sha: str) -> bool:
+    """True if body names head_sha in full or by a prefix of at least MIN_PREFIX hex digits."""
+    for token in _HEX_WORD.findall(body):
+        token = token.lower()
+        if len(token) >= MIN_PREFIX and head_sha.startswith(token):
+            return True
+    return False
+
+
+def judge(comments: list[dict], head_sha: str, owner: str) -> tuple[bool, str]:
+    head_sha = head_sha.lower()
+    if not _SHA.fullmatch(head_sha):
+        raise ValueError(f"head sha is not 40 hex characters: {head_sha!r}")
+    if not owner:
+        raise ValueError("owner login is empty")
+    short = head_sha[:7]
+    for c in comments:
+        user, body = c.get("user"), c.get("body")
+        # Logins compare case-insensitively on GitHub; the API returns the canonical spelling anyway.
+        if isinstance(user, str) and isinstance(body, str) and user.lower() == owner.lower():
+            if names_sha(body, head_sha):
+                return True, f"approved by {owner} for {short}"
+    return False, f"waiting for {owner} to comment the head sha {short} on the PR"
+
+
+def load(path: str) -> list[dict]:
+    comments = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                comments.append(json.loads(line))
+    return comments
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 4:
+        print("usage: owner_approval.py <comments.jsonl> <head_sha> <owner_login>", file=sys.stderr)
+        return 2
+    try:
+        ok, description = judge(load(argv[1]), argv[2], argv[3])
+    except (OSError, ValueError) as e:  # json.JSONDecodeError is a ValueError
+        print(f"bad input: {e}")
+        return 2
+    print(description)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
