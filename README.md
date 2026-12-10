@@ -100,6 +100,8 @@ nuget.config                          nuget.org only, so restores are reproducib
 docker-compose.yml, Dockerfile        Redis + 3 API replicas + nginx; non-root runtime image
 deploy/nginx/nginx.conf               round-robin across the api replicas
 scripts/ping.sh, scripts/burst.sh     call the API through the balancer
+.github/workflows/                    ci.yml (build + all tests), owner-approval.yml (merge gate)
+.github/scripts/                      owner_approval.py (the gate's judge) and its tests
 
 src/RateLimiter.Api/
   Program.cs                          composition only: services, pipeline, GET /api/ping, GET /health
