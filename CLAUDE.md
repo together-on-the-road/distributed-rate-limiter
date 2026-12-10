@@ -14,14 +14,18 @@ nginx). The task text, the design and the layout are in `README.md`; read it fir
 ## Commands
 
 ```bash
-scripts/verify.sh           # the gate: build -warnaserror, all tests, gate script tests, then scripts/e2e.sh
+scripts/verify.sh           # the gate: formatting, build -warnaserror, all tests, gate script tests, then e2e
 scripts/verify.sh --fast    # the same without e2e (no compose stack)
 scripts/e2e.sh              # the task's requirements against docker compose, through the balancer (under a minute once images are built)
 dotnet test tests/RateLimiter.Api.UnitTests    # unit tests only, no Docker
+dotnet format RateLimiter.slnx                 # format all C# by .editorconfig
 ```
 
 Tools: .NET 10 SDK, Docker, python3, curl 7.66+, perl. Integration tests start Redis through Testcontainers; e2e
 starts its own compose project on a free port and removes it. Both need Docker running.
+
+`.claude/hooks/format.sh` formats every `.cs` file you edit (whitespace, by `.editorconfig`); verify checks
+the rest (style, using order). Keep `.editorconfig` as the one source of style.
 
 ## Done means
 

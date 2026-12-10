@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The project's gate: what CI runs (build with warnings as errors, every unit and integration test, the merge
+# The project's gate: formatting, then what CI runs (build with warnings as errors, every unit and integration test, the merge
 # gate's own tests), then the end-to-end check against docker compose (scripts/e2e.sh).
 # Usage: scripts/verify.sh            everything; needs the .NET 10 SDK, Docker, python3, curl, perl
 #        scripts/verify.sh --fast     skip the e2e step
@@ -16,6 +16,8 @@ esac
 docker info >/dev/null 2>&1 || { echo "verify: Docker is not running" >&2; exit 1; }
 
 step() { printf '\n== %s\n' "$1"; }
+step "formatting (.editorconfig)"
+dotnet format RateLimiter.slnx --verify-no-changes -v q || { echo "verify: run \`dotnet format RateLimiter.slnx\` to fix" >&2; exit 1; }
 step "build (warnings are errors)"
 dotnet build RateLimiter.slnx -c Release -warnaserror
 step "unit and integration tests"

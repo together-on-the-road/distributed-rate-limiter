@@ -85,7 +85,7 @@ dotnet run --project src/RateLimiter.Api                         # http://localh
 
 Warnings fail the build (`Directory.Build.props`). Package versions live in `Directory.Packages.props`.
 
-`scripts/verify.sh` runs what CI runs (build with `-warnaserror`, every test, a check that each test project passed at least one test, the gate script's tests) and then `scripts/e2e.sh`; `--fast` skips the e2e step.
+`scripts/verify.sh` checks formatting (`dotnet format --verify-no-changes`, rules in `.editorconfig`) and runs what CI runs (build with `-warnaserror`, every test, a check that each test project passed at least one test, the gate script's tests) and then `scripts/e2e.sh`; `--fast` skips the e2e step.
 
 VS Code: tasks `build`, `test`, `verify`, `e2e (docker compose)`, `test (unit, no Docker)`, `redis on :6379`, `compose up`/`down`. Launch config `RateLimiter.Api (local, needs Redis on :6379)`.
 
@@ -121,7 +121,8 @@ deploy/nginx/nginx.conf               round-robin across the api replicas
 scripts/ping.sh, scripts/burst.sh     call the API through the balancer
 scripts/e2e.sh                        the task's requirements end to end against docker compose
 scripts/verify.sh                     local gate: build, all tests, gate script tests, e2e
-CLAUDE.md, .claude/                   instructions and a guard hook for coding agents working in this repo
+CLAUDE.md, .claude/                   instructions for coding agents; hooks that format edited C# and block
+                                      gh commands that would approve or merge as the owner
 .github/workflows/                    ci.yml (build + all tests), owner-approval.yml (merge gate)
 .github/scripts/                      owner_approval.py (the gate's judge) and its tests
 
