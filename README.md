@@ -13,8 +13,17 @@ docker compose up --build
 ```
 
 This starts **Redis**, **3 API instances** (replicas of the compose service `api`) and an **nginx load balancer** on
-<http://localhost:8088>. For another port: `LB_PORT=18088 docker compose up --build`. To check every requirement in
-one go instead, run `scripts/e2e.sh` ([below](#check-every-requirement-with-one-command)).
+<http://localhost:8088>. To check every requirement in one go instead, run `scripts/e2e.sh`
+([below](#check-every-requirement-with-one-command)).
+
+It needs only Docker with Compose v2 or later (`docker compose`, not the old `docker-compose`) and runs the same on
+Linux, macOS and Windows, on x86-64 and arm64: everything is built and run in Linux containers, and no host file is
+mounted into them. On Windows, Docker Desktop must be in its default Linux-containers mode.
+
+For another port: `LB_PORT=18088 docker compose up --build`, or in PowerShell
+`$env:LB_PORT=18088; docker compose up --build` (the variable stays set for that session). Then use that port in the
+URLs below too. In Windows PowerShell 5.1 `curl` is an alias, so call `curl.exe`; the `scripts/` are bash, so on
+Windows run them from Git Bash or WSL.
 
 Plans and keys are seeded from `src/RateLimiter.Api/appsettings.json` (section `RateLimiting`) and validated at
 startup: at least one plan and one key, every limit at least 1, every window 1–3600 s (default 1), every key on an
@@ -140,7 +149,7 @@ Directory.Packages.props            every NuGet version (central package managem
 nuget.config                        nuget.org only, so restores are reproducible
 .editorconfig                       code style; tests/.editorconfig relaxes a few rules for tests
 docker-compose.yml, Dockerfile      Redis + 3 API instances + nginx; non-root runtime image
-deploy/nginx/nginx.conf             round-robin across the API instances
+deploy/nginx/                       nginx.conf (round-robin across the API instances), baked into the lb image
 scripts/ping.sh, scripts/burst.sh   call the API through the balancer
 scripts/e2e.sh                      the task's requirements end to end against docker compose
 scripts/verify.sh                   every local check: format, build, tests, gate-script tests, e2e
