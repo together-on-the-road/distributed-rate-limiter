@@ -16,7 +16,8 @@ builder.Services.AddSingleton<IValidateOptions<RateLimitOptions>, RateLimitOptio
 builder.Services.AddSingleton<IApiKeyStore, ConfigApiKeyStore>();
 builder.Services.AddSingleton(TimeProvider.System);
 
-// Connects lazily on first use, so the app (and tests) start without Redis until the limiter needs it.
+// Connects when first resolved (the middleware resolves the limiter at startup). abortConnect=false in the
+// connection string means a missing Redis does not crash startup; the multiplexer keeps retrying in the background.
 builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
     ConnectionMultiplexer.Connect(sp.GetRequiredService<IConfiguration>().GetConnectionString("Redis")
         ?? throw new InvalidOperationException("ConnectionStrings:Redis is not set.")));

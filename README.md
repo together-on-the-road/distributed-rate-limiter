@@ -15,7 +15,7 @@ This starts **Redis**, **3 API instances** (`api`, `deploy.replicas: 3`) and an 
 ```bash
 curl -i -H "X-Api-Key: free-key-1" http://localhost:8088/api/ping
 scripts/ping.sh free-key-1 15     # sequential: status, X-Instance-Id, rate-limit headers
-scripts/burst.sh free-key-1 50    # concurrent: counts status codes (Free → expect 10 × 200, 40 × 429)
+scripts/burst.sh free-key-1 50    # concurrent: counts status codes (now 50 × 200; once implemented: 10 × 200, 40 × 429)
 ```
 
 `X-Instance-Id` shows which replica served each request, so you can see the balancer spread calls.
@@ -36,7 +36,7 @@ Each key has its own budget; keys on the same plan do not share one.
 ```bash
 dotnet build RateLimiter.sln
 dotnet test RateLimiter.sln
-docker run -d --rm --name rl-redis -p 6379:6379 redis:7-alpine   # Redis for a local `dotnet run`
+docker run -d --rm --name rl-redis -p 6379:6379 redis:7.4-alpine   # Redis for a local `dotnet run`
 dotnet run --project src/RateLimiter.Api                         # http://localhost:5129
 ```
 
@@ -53,7 +53,7 @@ src/RateLimiter.Api/
   RateLimiting/RedisSlidingWindowRateLimiter.cs   TODO: the sliding window
   RateLimiting/RateLimitingMiddleware.cs          TODO: 401 / headers / 429
 tests/RateLimiter.Tests/
-  PingTests, SeedDataTests            pass
+  PingTests, SeedDataTests, SeedValidationTests   pass
   RequirementsTests                   skipped: the requirements as a to-do list
 deploy/nginx/nginx.conf               round-robin across api replicas
 docker-compose.yml, Dockerfile

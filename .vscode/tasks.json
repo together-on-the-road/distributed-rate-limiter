@@ -22,9 +22,9 @@
       "problemMatcher": "$msCompile"
     },
     {
-      "label": "redis on :6379 (for local run)",
+      "label": "redis on :6379",
       "type": "shell",
-      "command": "docker run -d --rm --name rl-redis -p 6379:6379 redis:7-alpine",
+      "command": "docker start rl-redis 2>/dev/null || docker run -d --rm --name rl-redis -p 6379:6379 redis:7.4-alpine",
       "problemMatcher": []
     },
     {
