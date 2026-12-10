@@ -19,6 +19,3 @@ app.MapGet("/api/ping", () => Results.Ok(new { status = "pong", instance = Envir
 app.MapGet("/health", () => Results.Ok());
 
 app.Run();
-
-// Lets the tests reference the app (WebApplicationFactory<Program>).
-public partial class Program;

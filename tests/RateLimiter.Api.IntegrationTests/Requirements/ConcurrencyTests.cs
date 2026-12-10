@@ -36,8 +36,8 @@ public sealed class ConcurrencyTests(RedisFixture redis) : RedisTestBase(redis)
         // Each allowed request saw a distinct remaining count: 9, 8, …, 0.
         Assert.Equal(
             Enumerable.Range(0, 10).Select(i => i.ToString()).ToHashSet(),
-            responses.Where(r => r.StatusCode == HttpStatusCode.OK)
-                .Select(r => Header(r, RateLimitingMiddleware.RemainingHeader)!).ToHashSet());
+            [.. responses.Where(r => r.StatusCode == HttpStatusCode.OK)
+                .Select(r => Header(r, RateLimitingMiddleware.RemainingHeader)!)]);
     }
 
     [Fact]

@@ -12,9 +12,9 @@ public sealed class RateLimitOptions
 
     /// <summary>Plan name → plan definition, e.g. "Free" → 10 req / 1 s.</summary>
     [Required, MinLength(1)]
-    public Dictionary<string, PlanOptions> Plans { get; init; } = new();
+    public Dictionary<string, PlanOptions> Plans { get; init; } = [];
 
     /// <summary>API key → plan name. Every key has its own budget, even on the same plan.</summary>
     [Required, MinLength(1)]
-    public Dictionary<string, string> ApiKeys { get; init; } = new();
+    public Dictionary<string, string> ApiKeys { get; init; } = [];
 }
