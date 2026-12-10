@@ -1,0 +1,172 @@
+# Owner gate. Posts the commit status `owner-approval` on a PR's head commit, as the
+# distributed-rate-limiter-gate GitHub App. The ruleset on main requires that status from that App
+# (and `ci` from GitHub Actions), so a status or check from any other workflow or token does not count.
+#
+# Success needs both, for the PR's current head commit:
+#   1. main's ci.yml (build + every test) passed on that commit, run by this workflow;
+#   2. a PR conversation comment by the owner names that commit's sha (all 40 characters, or a
+#      prefix of at least 7). A new push needs a new comment.
+#
+# pull_request_target and issue_comment always run main's copy of this file, so a PR cannot change
+# the gate. PR code runs only inside the `checks` jobs: read-only token, no secrets, fresh
+# self-hosted VMs (label mbs-linux). The App's key is a secret of the environment
+# owner-approval-gate, whose deployment branch policy allows main only, so only this file as
+# merged into main can post as the App.
+name: owner-approval
+
+on:
+  pull_request_target:
+    branches: [main] # only PRs into main can merge into main
+    types: [opened, synchronize, reopened, edited] # edited: a retarget changes the base
+  issue_comment:
+    types: [created, edited, deleted] # editing or deleting an approval re-judges it
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# One verdict at a time per PR; a newer event cancels an older run, so a stale run cannot
+# overwrite a newer verdict.
+concurrency:
+  group: owner-approval-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+env:
+  OWNER_LOGIN: aliaksei-smaliuk
+
+jobs:
+  head:
+    # issue_comment fires for issues too; only PR comments matter.
+    if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
+    runs-on: [self-hosted, mbs-linux]
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.pr.outputs.sha }}
+    steps:
+      # The mbs-linux image has no gh; Ubuntu's signed archive does.
+      - run: sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          # Read live, never from the event payload; a 40-hex check keeps the output inert.
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  # main's ci.yml on the PR head. No secrets are passed; the token is read-only.
+  checks:
+    needs: head
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.head.outputs.sha }}
+    permissions:
+      contents: read
+
+  gate:
+    needs: [head, checks]
+    # always(): a failed or cancelled run still replaces any earlier success with a failure.
+    if: always() && (github.event_name == 'pull_request_target' || github.event.issue.pull_request)
+    runs-on: [self-hosted, mbs-linux]
+    timeout-minutes: 10
+    # Deployment branch policy: main only. A copy of this job on any other ref gets no key.
+    environment: owner-approval-gate
+    permissions:
+      actions: read # list this run's jobs, to tell a superseded run from a real failure
+      contents: read
+      pull-requests: read
+    steps:
+      # The mbs-linux image has no gh; Ubuntu's signed archive does.
+      - run: sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh
+      - name: Default verdict (failure) until the judge finishes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha > "$t/verdict-sha"
+          printf failure > "$t/verdict-state"
+          printf '%s' "gate did not finish; comment on the PR to re-run it" > "$t/verdict-description"
+      # main's judge, never the PR's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: main
+          sparse-checkout: .github/scripts
+      - name: Judge the PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKED_SHA: ${{ needs.head.outputs.sha }}
+          CHECKS: ${{ needs.checks.result }}
+          GATE_SHA: ${{ github.workflow_sha }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          t="$RUNNER_TEMP"
+          # Everything is read live from the API at run time, never from the event payload.
+          gh api "$repo/pulls/$PR" --jq '.head.sha + " " + .base.ref' > "$t/pr-before.txt"
+          read -r HEAD_SHA BASE_REF < "$t/pr-before.txt"
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          # One JSON object per line, so bodies with odd characters stay intact.
+          gh api --paginate "$repo/issues/$PR/comments" --jq '.[] | {user: .user.login, body}' > "$t/comments.jsonl"
+          set +e
+          description=$(python3 .github/scripts/owner_approval.py "$t/comments.jsonl" "$HEAD_SHA" "$OWNER_LOGIN")
+          code=$?
+          set -e
+          state=$([ "$code" = 0 ] && echo success || echo failure)
+          if [ "$BASE_REF" != main ]; then
+            state=failure description="PR targets $BASE_REF, not main"
+          fi
+          if [ "$CHECKS" != success ]; then
+            state=failure description="main's ci.yml on ${HEAD_SHA:0:7}: $CHECKS"
+          fi
+          # A re-run of an old run uses that run's (older) copy of this file and ci.yml: only a run
+          # of main's current tip may pass.
+          if [ "$GATE_SHA" != "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" ]; then
+            state=failure description="gate run from an older main; comment on the PR to re-run it"
+          fi
+          # The comments were read after HEAD_SHA, and the checks ran on CHECKED_SHA: if the head
+          # moved meanwhile, they may describe another commit. Never post success then; the newer
+          # push triggers its own run. Same for the base: a PR retargeted mid-check.
+          gh api "$repo/pulls/$PR" --jq '.head.sha + " " + .base.ref' > "$t/pr-after.txt"
+          if [ "$CHECKED_SHA" != "$HEAD_SHA" ] || [ "$(cat "$t/pr-after.txt")" != "$HEAD_SHA main" ]; then
+            state=failure description="head or base changed during the check; wait for the newer run"
+          fi
+          # A newer event cancelled part of this run; the newer run posts the verdict. Read from the
+          # API: status functions such as cancelled() are valid only in `if:`.
+          cancelled_jobs=$(gh api "$repo/actions/runs/$GITHUB_RUN_ID/jobs" \
+            --jq '[.jobs[] | select(.conclusion == "cancelled")] | length')
+          if [ "$cancelled_jobs" != 0 ]; then
+            state=failure description="superseded by a newer event; wait for the newest gate run"
+          fi
+          echo "$state: $description"
+          # Handed to the next step in files, so no text from a comment can inject step outputs.
+          printf '%s' "$HEAD_SHA" > "$t/verdict-sha"
+          printf '%s' "$state" > "$t/verdict-state"
+          printf '%s' "${description:0:140}" > "$t/verdict-description"
+      # A token that can only post commit statuses, used for this one POST.
+      - id: app
+        if: always()
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.GATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GATE_APP_PRIVATE_KEY }}
+          permission-statuses: write
+      - name: Post the owner-approval status as the App
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP"
+          [[ "$(cat "$t/verdict-sha")" =~ ^[0-9a-f]{40}$ ]]
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$(cat "$t/verdict-sha")" \
+            -f state="$(cat "$t/verdict-state")" -f context=owner-approval \
+            -f description="$(cat "$t/verdict-description")" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null
+          echo "owner-approval = $(cat "$t/verdict-state") on $(cat "$t/verdict-sha")"
