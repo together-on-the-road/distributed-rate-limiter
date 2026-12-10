@@ -47,8 +47,8 @@ jobs:
         run: docker info --format 'docker {{.ServerVersion}} on {{.OperatingSystem}} {{.Architecture}}'
       - run: dotnet --info
       - run: dotnet restore
-      # Warnings are errors (Directory.Build.props).
-      - run: dotnet build --no-restore -c Release
+      # Warnings are errors: here, not only in Directory.Build.props, which a PR could change.
+      - run: dotnet build --no-restore -c Release -warnaserror
       # Every test project in the solution: unit and integration. Results as TRX for the summary below.
       - run: >-
           dotnet test --no-build -c Release

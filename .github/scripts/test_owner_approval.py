@@ -16,8 +16,8 @@ OLD = "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b"
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "owner_approval.py")
 
 
-def c(body, user=OWNER, editor=None, editors=()):
-    return {"user": user, "editor": editor, "editors": list(editors), "body": body}
+def c(body, user=OWNER, editor=None, editors=(), via_app=None):
+    return {"user": user, "via_app": via_app, "editor": editor, "editors": list(editors), "body": body}
 
 
 class Judge(unittest.TestCase):
@@ -94,10 +94,19 @@ class Judge(unittest.TestCase):
         self.assertFalse(self.approved([c(HEAD, editor=OWNER, editors=[None])]))
 
     def test_comment_without_edit_fields_is_bad_input(self):
-        for bad in [{"user": OWNER, "body": HEAD}, {"user": OWNER, "editor": None, "body": HEAD},
-                    {"user": OWNER, "editor": None, "editors": None, "body": HEAD}]:
+        for bad in [{"user": OWNER, "via_app": None, "body": HEAD},
+                    {"user": OWNER, "via_app": None, "editor": None, "body": HEAD},
+                    {"user": OWNER, "via_app": None, "editor": None, "editors": None, "body": HEAD}]:
             with self.assertRaises(ValueError):
                 judge([bad], HEAD, OWNER)
+
+    def test_comment_posted_through_an_app_blocks(self):
+        # An app holding the owner's user token can comment as the owner; that is not the owner looking.
+        self.assertFalse(self.approved([c(HEAD, via_app="some-app")]))
+
+    def test_comment_without_via_app_is_bad_input(self):
+        with self.assertRaises(ValueError):
+            judge([{"user": OWNER, "editor": None, "editors": [], "body": HEAD}], HEAD, OWNER)
 
     def test_non_object_comment_is_bad_input(self):
         for bad in [[HEAD], None, 42]:

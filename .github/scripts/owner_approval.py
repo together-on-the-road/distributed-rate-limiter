@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Owner-approval judge for the `owner-approval` gate (.github/workflows/owner-approval.yml).
 
-Approved when at least one PR conversation comment, written by the owner and last edited by
-nobody but the owner, contains the PR's current head SHA: all 40 hex characters, or a prefix of at
+Approved when at least one PR conversation comment, written by the owner directly (not through
+a GitHub App acting with the owner's token) and edited by nobody but the owner, contains the PR's current head SHA: all 40 hex characters, or a prefix of at
 least 7 of them, standing as a word of its own. A comment naming an older commit approves nothing,
 so every push needs a fresh comment. A comment someone else edited never counts: anyone with write
 access (or a workflow token) can edit the owner's comment to name a new commit.
 
 Usage: owner_approval.py <comments.jsonl> <head_sha> <owner_login>
-  comments.jsonl: one JSON object per line, {"user": <author login>, "editor": <login of the last
+  comments.jsonl: one JSON object per line, {"user": <author login>, "via_app": <slug of the GitHub
+  App the comment was posted through, or null>, "editor": <login of the last
   editor, or null if never edited>, "editors": [<login or null for every entry of the comment's
   edit history>], "body": <text>}, as the API returns them now (an edited comment has its new body;
   a deleted one is gone).
@@ -48,12 +49,14 @@ def judge(comments: list[dict], head_sha: str, owner: str) -> tuple[bool, str]:
     for c in comments:
         if not isinstance(c, dict):
             raise ValueError(f"comment is not an object: {c!r}")
-        if "editor" not in c or not isinstance(c.get("editors"), list):
-            raise ValueError("comment lacks editor (null when never edited) or editors (a list)")
+        if "editor" not in c or "via_app" not in c or not isinstance(c.get("editors"), list):
+            raise ValueError("comment lacks editor or via_app (null when none) or editors (a list)")
         user, body = c.get("user"), c.get("body")
         # Logins compare case-insensitively on GitHub; the API returns the canonical spelling anyway.
         if not (isinstance(user, str) and isinstance(body, str) and user.lower() == owner.lower()):
             continue
+        if c["via_app"] is not None:
+            continue  # posted by an app with the owner's token, not typed by the owner
         # Anyone else in the edit history (a deleted account shows as null) may have written the sha.
         editors = list(c["editors"]) + ([] if c["editor"] is None else [c["editor"]])
         if any(not (isinstance(e, str) and e.lower() == owner.lower()) for e in editors):

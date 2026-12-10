@@ -4,8 +4,10 @@
 #
 # Success needs both, for the PR's current head commit:
 #   1. main's ci.yml (build + every test) passed on that commit, run by this workflow;
-#   2. a PR conversation comment by the owner, edited by nobody else, names that commit's sha (all
+#   2. a PR conversation comment by the owner, written by the owner directly (not through an app
+#      acting with the owner's token) and edited by nobody else, names that commit's sha (all
 #      40 characters, or a prefix of at least 7). A new push needs a new comment.
+# While a run checks, the status is pending, so a withdrawn approval stops counting at once.
 #
 # pull_request_target and issue_comment always run main's copy of this file, so a PR cannot change
 # the gate. PR code runs only inside the `checks` jobs: read-only token, no secrets, fresh
@@ -35,11 +37,15 @@ env:
   OWNER_LOGIN: aliaksei-smaliuk
 
 jobs:
+  # Reads the head and, before anything else, sets owner-approval to pending on it: an approval
+  # that was just withdrawn (comment deleted or edited) must stop counting now, not after CI.
   head:
     # issue_comment fires for issues too; only PR comments matter.
     if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
     runs-on: [self-hosted, mbs-linux]
     timeout-minutes: 10
+    # Deployment branch policy: main only (the App key, for the pending status).
+    environment: owner-approval-gate
     outputs:
       sha: ${{ steps.pr.outputs.sha }}
     steps:
@@ -55,6 +61,22 @@ jobs:
           sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.GATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GATE_APP_PRIVATE_KEY }}
+          permission-statuses: write
+      - name: Post pending as the App
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SHA: ${{ steps.pr.outputs.sha }}
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f state=pending -f context=owner-approval \
+            -f description="checking: main's CI on this commit, then the owner's sha comment" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null
 
   # main's ci.yml on the PR head. No secrets are passed; the token is read-only.
   checks:
@@ -125,6 +147,7 @@ jobs:
                     comments(first: 50, after: $endCursor) {
                       pageInfo { hasNextPage endCursor }
                       nodes {
+                        databaseId
                         author { login }
                         editor { login }
                         body
@@ -135,11 +158,21 @@ jobs:
                 }
               }' \
             --jq '.data.repository.pullRequest.comments.nodes[] | {
+                id: .databaseId,
                 user: .author.login,
                 editor: .editor.login,
                 editors: ([.userContentEdits.nodes[] | .editor.login]
                           + (if .userContentEdits.pageInfo.hasNextPage then [null] else [] end)),
-                body}' > "$t/comments.jsonl"
+                body}' > "$t/gql.jsonl"
+          # The app a comment was posted through (an app holding the owner's token can comment as
+          # the owner) is only in REST; joined by id. A comment missing from either read gets
+          # "unknown", which the judge rejects; its own comment event re-runs the gate anyway.
+          gh api --paginate "$repo/issues/$PR/comments" \
+            --jq '.[] | {id, via_app: .performed_via_github_app.slug}' > "$t/rest.jsonl"
+          jq -c --slurpfile rest "$t/rest.jsonl" '
+            . as $c | [$rest[] | select(.id == $c.id)] as $m
+            | del(.id) + {via_app: (if ($m | length) == 1 then $m[0].via_app else "unknown" end)}
+          ' "$t/gql.jsonl" > "$t/comments.jsonl"
           set +e
           description=$(python3 .github/scripts/owner_approval.py "$t/comments.jsonl" "$HEAD_SHA" "$OWNER_LOGIN")
           code=$?
