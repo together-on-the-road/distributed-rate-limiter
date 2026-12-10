@@ -2,7 +2,7 @@
 
 Coding task: the rate-limiting layer of a public REST API that runs as several instances behind a load balancer.
 
-> **Status: skeleton.** The infrastructure runs end to end. The rate-limiting logic is still to do: see [What's left](#whats-left).
+Clients send `X-Api-Key`; each key gets its own sliding-window budget from its plan, enforced in Redis so all instances share it.
 
 ## Run
 
@@ -15,10 +15,35 @@ This starts **Redis**, **3 API instances** (`api`, `deploy.replicas: 3`) and an 
 ```bash
 curl -i -H "X-Api-Key: free-key-1" http://localhost:8088/api/ping
 scripts/ping.sh free-key-1 15     # sequential: status, X-Instance-Id, rate-limit headers
-scripts/burst.sh free-key-1 50    # concurrent: counts status codes (now 50 × 200; once implemented: 10 × 200, 40 × 429)
+scripts/burst.sh free-key-1 50    # concurrent: counts status codes → 10 × 200, 40 × 429
+scripts/burst.sh pro-key-1 150    # → 100 × 200, 50 × 429
+# (exact while the whole burst fits in 1 s; a slower burst legitimately gets more 200s as the window slides)
 ```
 
 `X-Instance-Id` shows which replica served each request, so you can see the balancer spread calls.
+
+What you should see:
+
+| Request | Response |
+|---|---|
+| no `X-Api-Key`, or a key not in the seed (keys are case-sensitive) | `401` |
+| valid key, within budget | `200`, `X-RateLimit-Limit`, `X-RateLimit-Remaining` |
+| valid key, over budget | `429`, `X-RateLimit-Limit`, `X-RateLimit-Remaining: 0`, `Retry-After` (seconds) |
+| valid key, Redis unreachable | `503`, `Retry-After: 1` (fails closed) |
+
+`GET /health` is the container healthcheck; it is not rate limited and needs no key.
+
+## How it works
+
+**Sliding window log.** Each key has a Redis sorted set `rl:{key}` with one member per *allowed* request, scored by its time in microseconds. A request at time `now` is allowed when fewer than `limit` members fall in `(now − window, now]`. So the limit holds over every rolling window, not only clock-aligned ones: 10 requests at `…00.900` block the key until `…01.900`, though a new clock second starts at `…01.000`.
+
+**Atomic and shared.** Trim, count, record and expire run in one Lua script (`RedisSlidingWindowRateLimiter`). Redis runs a script atomically, so concurrent requests from any instance are serialized and no race lets an extra one through. State lives only in Redis; the API instances are stateless.
+
+**One clock.** The script reads the time from Redis `TIME`, not from the API host, so clock skew between instances cannot stretch or shrink the window. (Tests pass a fake clock instead.)
+
+**Honest `Retry-After`.** Rejected requests are not recorded, so the next slot frees exactly when the oldest allowed request leaves the window: `oldest + window − now`. The header carries that, rounded **up** to whole seconds (at least 1), so a client that waits that long finds a free slot, unless other clients of the same key take it first.
+
+**Memory.** Each set holds at most `limit` members and expires one window plus 1 s after its last allowed request.
 
 ## Seed data
 
@@ -35,7 +60,7 @@ Each key has its own budget; keys on the same plan do not share one.
 
 ```bash
 dotnet build RateLimiter.sln
-dotnet test RateLimiter.sln
+dotnet test RateLimiter.sln        # needs Docker: the tests start their own Redis (Testcontainers)
 docker run -d --rm --name rl-redis -p 6379:6379 redis:7.4-alpine   # Redis for a local `dotnet run`
 dotnet run --project src/RateLimiter.Api                         # http://localhost:5129
 ```
@@ -67,22 +92,16 @@ src/RateLimiter.Api/
   Options/RateLimitOptions.cs         plans + keys seed (typed, validated)
   ApiKeys/ConfigApiKeyStore.cs        key → Plan lookup from seed
   RateLimiting/IRateLimiter.cs        AcquireAsync(key, plan) → RateLimitDecision
-  RateLimiting/RedisSlidingWindowRateLimiter.cs   TODO: the sliding window
-  RateLimiting/RateLimitingMiddleware.cs          TODO: 401 / headers / 429
+  RateLimiting/RedisSlidingWindowRateLimiter.cs   sliding window: one atomic Lua script in Redis
+  RateLimiting/RateLimitingMiddleware.cs          401 / headers / 429 + Retry-After / 503
 tests/RateLimiter.Tests/
-  PingTests, SeedDataTests, SeedValidationTests   pass
-  RequirementsTests                   skipped: the requirements as a to-do list
+  RequirementsTests                   each requirement against a real Redis; fake clock for timing,
+                                      several in-process instances for distribution and concurrency
+  PingTests, SeedDataTests, SeedValidationTests
+  Infrastructure.cs                   Redis container fixture, ApiFactory (one API instance)
 deploy/nginx/nginx.conf               round-robin across api replicas
 docker-compose.yml, Dockerfile
 ```
-
-## What's left
-
-- [ ] `RateLimitingMiddleware`: missing or unknown `X-Api-Key` → `401`
-- [ ] `RedisSlidingWindowRateLimiter`: a sliding window (not a fixed one), atomic in Redis, shared by all instances
-- [ ] Headers: `X-RateLimit-Limit` and `X-RateLimit-Remaining` on every valid-key response; `429` + `Retry-After`
-- [ ] An honest `Retry-After`: retrying after it succeeds
-- [ ] `RequirementsTests`: un-skip and implement
 
 ---
 
