@@ -22,6 +22,20 @@
       "problemMatcher": "$msCompile"
     },
     {
+      "label": "verify",
+      "type": "shell",
+      "command": "scripts/verify.sh",
+      "group": "test",
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "e2e (docker compose)",
+      "type": "shell",
+      "command": "scripts/e2e.sh",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
       "label": "test (unit, no Docker)",
       "type": "shell",
       "command": "dotnet test tests/RateLimiter.Api.UnitTests",

@@ -31,6 +31,21 @@ What you should see:
 | valid key, over budget | `429`, `X-RateLimit-Limit`, `X-RateLimit-Remaining: 0`, `Retry-After` (seconds) |
 | valid key, Redis unreachable | `503`, `Retry-After: 1` (fails closed) |
 
+**One-command check.** `scripts/e2e.sh` starts its own copy of the stack (separate compose project, free port, so it
+doesn't clash with the one above), checks every requirement of the task through the balancer, prints `PASS`/`FAIL`
+per check and removes the stack again. Needs Docker, curl 7.66+ and perl. Under a minute once images are built;
+exit code 0 only if all checks pass. The burst and sliding-window checks need their requests to land within one window; on a slow machine they are
+retried, and fail rather than pass on a looser bound.
+
+| Section | What it checks |
+|---|---|
+| /health and key lookup | `/health` needs no key; no key, an unknown key, a key in the wrong case → `401` |
+| Headers, one budget across all instances, 429, honest Retry-After | 11 calls with one Free key spread over 3 instances: `X-RateLimit-Limit: 10` on each, `X-RateLimit-Remaining` 9 → 0, then `429` with `Retry-After: 1`; waiting that long → `200` |
+| Plans under concurrent load | 50 concurrent Free calls → exactly 10 × `200`; 150 concurrent Pro → exactly 100; a second key on the same plan keeps its own budget; Pro headers `100`/`99` |
+| Sliding window, not fixed | 10 calls at `…:ss.70`, one at the next second's `.15` → `429` (a fixed window would allow it) |
+| The window is 1 second | 10 calls; 0.85 s later still `429`; 1.05 s after the last of them 10 × `200` again |
+| Redis unreachable | `503` with `Retry-After: 1`, never an unlimited `200`; back to `200` once Redis returns |
+
 `GET /health` is the container healthcheck; it is not rate limited and needs no key.
 
 ## How it works
@@ -70,7 +85,9 @@ dotnet run --project src/RateLimiter.Api                         # http://localh
 
 Warnings fail the build (`Directory.Build.props`). Package versions live in `Directory.Packages.props`.
 
-VS Code: tasks `build`, `test`, `test (unit, no Docker)`, `redis on :6379`, `compose up`/`down`. Launch config `RateLimiter.Api (local, needs Redis on :6379)`.
+`scripts/verify.sh` runs what CI runs (build with `-warnaserror`, every test, a check that each test project passed at least one test, the gate script's tests) and then `scripts/e2e.sh`; `--fast` skips the e2e step.
+
+VS Code: tasks `build`, `test`, `verify`, `e2e (docker compose)`, `test (unit, no Docker)`, `redis on :6379`, `compose up`/`down`. Launch config `RateLimiter.Api (local, needs Redis on :6379)`.
 
 ## CI and merging into main
 
@@ -102,6 +119,9 @@ nuget.config                          nuget.org only, so restores are reproducib
 docker-compose.yml, Dockerfile        Redis + 3 API replicas + nginx; non-root runtime image
 deploy/nginx/nginx.conf               round-robin across the api replicas
 scripts/ping.sh, scripts/burst.sh     call the API through the balancer
+scripts/e2e.sh                        the task's requirements end to end against docker compose
+scripts/verify.sh                     local gate: build, all tests, gate script tests, e2e
+CLAUDE.md, .claude/                   instructions and a guard hook for coding agents working in this repo
 .github/workflows/                    ci.yml (build + all tests), owner-approval.yml (merge gate)
 .github/scripts/                      owner_approval.py (the gate's judge) and its tests
 
