@@ -1,6 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 
-namespace RateLimiter.Api.Options;
+namespace RateLimiter.Api.Configuration;
 
 /// <summary>
 /// Seed data for plans and API keys, bound from the "RateLimiting" section of appsettings.json.
@@ -17,14 +17,4 @@ public sealed class RateLimitOptions
     /// <summary>API key → plan name. Every key has its own budget, even on the same plan.</summary>
     [Required, MinLength(1)]
     public Dictionary<string, string> ApiKeys { get; init; } = new();
-}
-
-public sealed class PlanOptions
-{
-    /// <summary>Max requests allowed in any rolling window of <see cref="WindowSeconds"/>.</summary>
-    [Range(1, int.MaxValue)]
-    public int Limit { get; init; }
-
-    [Range(1, 3600)]
-    public int WindowSeconds { get; init; } = 1;
 }

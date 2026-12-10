@@ -58,14 +58,19 @@ Each key has its own budget; keys on the same plan do not share one.
 
 ## Develop and test
 
+Needs the .NET 10 SDK (`global.json`) and Docker.
+
 ```bash
-dotnet build RateLimiter.sln
-dotnet test RateLimiter.sln        # needs Docker: the tests start their own Redis (Testcontainers)
+dotnet build RateLimiter.slnx
+dotnet test RateLimiter.slnx                      # all tests; the integration tests start their own Redis (Testcontainers)
+dotnet test tests/RateLimiter.Api.UnitTests       # unit tests only: no Docker, under a second
 docker run -d --rm --name rl-redis -p 6379:6379 redis:7.4-alpine   # Redis for a local `dotnet run`
 dotnet run --project src/RateLimiter.Api                         # http://localhost:5129
 ```
 
-VS Code: tasks `build`, `test`, `redis on :6379`, `compose up`/`down`. Launch config `RateLimiter.Api (local, needs Redis on :6379)`.
+Warnings fail the build (`Directory.Build.props`). Package versions live in `Directory.Packages.props`.
+
+VS Code: tasks `build`, `test`, `test (unit, no Docker)`, `redis on :6379`, `compose up`/`down`. Launch config `RateLimiter.Api (local, needs Redis on :6379)`.
 
 ## CI and merging into main
 
@@ -87,21 +92,35 @@ A status with the same name from any other workflow or token doesn't satisfy the
 ## Layout
 
 ```
+RateLimiter.slnx                      solution: src/, tests/, root build files
+global.json                           pins the .NET SDK (10.0, latest feature band)
+Directory.Build.props                 shared build settings: net10.0, nullable, analyzers, warnings as errors
+Directory.Packages.props              every NuGet version (central package management)
+nuget.config                          nuget.org only, so restores are reproducible
+docker-compose.yml, Dockerfile        Redis + 3 API replicas + nginx; non-root runtime image
+deploy/nginx/nginx.conf               round-robin across the api replicas
+scripts/ping.sh, scripts/burst.sh     call the API through the balancer
+
 src/RateLimiter.Api/
-  Program.cs                          DI, pipeline, GET /api/ping, GET /health
-  Options/RateLimitOptions.cs         plans + keys seed (typed, validated)
-  ApiKeys/ConfigApiKeyStore.cs        key → Plan lookup from seed
-  RateLimiting/IRateLimiter.cs        AcquireAsync(key, plan) → RateLimitDecision
-  RateLimiting/RedisSlidingWindowRateLimiter.cs   sliding window: one atomic Lua script in Redis
-  RateLimiting/RateLimitingMiddleware.cs          401 / headers / 429 + Retry-After / 503
-tests/RateLimiter.Tests/
-  RequirementsTests                   each requirement against a real Redis; fake clock for timing,
-                                      several in-process instances for distribution and concurrency
-  PingTests, SeedDataTests, SeedValidationTests
-  Infrastructure.cs                   Redis container fixture, ApiFactory (one API instance)
-deploy/nginx/nginx.conf               round-robin across api replicas
-docker-compose.yml, Dockerfile
+  Program.cs                          composition only: services, pipeline, GET /api/ping, GET /health
+  appsettings.json                    Redis connection + plans/keys seed
+  Configuration/                      RateLimitOptions, PlanOptions (seed, typed), RateLimitOptionsValidator
+  ApiKeys/                            IApiKeyStore, ConfigApiKeyStore (key → Plan), Plan, AddApiKeys()
+  RateLimiting/                       IRateLimiter, RedisSlidingWindowRateLimiter (one atomic Lua script),
+                                      RateLimitingMiddleware (401 / headers / 429 + Retry-After / 503),
+                                      RateLimitDecision, AddRedisRateLimiting() / UseRateLimiting()
+  Diagnostics/                        X-Instance-Id response header
+
+tests/
+  RateLimiter.Api.UnitTests/          no Docker: seed lookup, seed validation, Retry-After rounding
+  RateLimiter.Api.IntegrationTests/   real Redis (Testcontainers), one or more in-process API instances
+    Infrastructure/                   RedisFixture, RedisCollection, RedisTestBase, ApiFactory, Http helpers
+    Requirements/                     one class per requirement: KeyLookup, ResponseHeader, Plan, SlidingWindow,
+                                      Distribution, Ping (§1–§5), RetryAfter, Concurrency (correctness)
 ```
+
+One API project is enough for a service this size: folders by feature, no separate domain or infrastructure
+projects. The limiter sits behind `IRateLimiter`, so another store could replace Redis without touching the middleware.
 
 ---
 

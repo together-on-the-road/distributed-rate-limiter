@@ -2,8 +2,9 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Options;
 
-namespace RateLimiter.Tests;
+namespace RateLimiter.Api.UnitTests.Configuration;
 
+/// <summary>Bad seed data stops the app at startup instead of failing on the first request.</summary>
 public sealed class SeedValidationTests
 {
     [Theory]

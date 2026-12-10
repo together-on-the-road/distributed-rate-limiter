@@ -15,7 +15,7 @@ namespace RateLimiter.Api.RateLimiting;
 /// <item>Redis unreachable → <c>503</c> with <c>Retry-After: 1</c> (fail closed: the limit is never silently lifted).</item>
 /// </list>
 /// </remarks>
-public sealed class RateLimitingMiddleware(
+public sealed partial class RateLimitingMiddleware(
     RequestDelegate next,
     IApiKeyStore keys,
     IRateLimiter limiter,
@@ -44,7 +44,7 @@ public sealed class RateLimitingMiddleware(
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
-            logger.LogError(ex, "Rate-limit store unavailable; rejecting request (fail closed).");
+            LogStoreUnavailable(logger, ex);
             SetHeaders(context.Response, plan.Limit, 0);
             context.Response.Headers[RetryAfterHeader] = "1";
             context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
@@ -71,6 +71,9 @@ public sealed class RateLimitingMiddleware(
     /// <summary>Retry-After takes whole seconds; round up so waiting that long is always enough.</summary>
     public static long ToRetryAfterSeconds(TimeSpan? retryAfter) =>
         Math.Max(1, (long)Math.Ceiling((retryAfter ?? TimeSpan.Zero).TotalSeconds));
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Rate-limit store unavailable; rejecting request (fail closed).")]
+    private static partial void LogStoreUnavailable(ILogger logger, Exception exception);
 
     private static void SetHeaders(HttpResponse response, int limit, int remaining)
     {

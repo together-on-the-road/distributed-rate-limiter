@@ -4,7 +4,7 @@
     {
       "label": "build",
       "type": "shell",
-      "command": "dotnet build RateLimiter.sln",
+      "command": "dotnet build RateLimiter.slnx",
       "group": {
         "kind": "build",
         "isDefault": true
@@ -14,11 +14,18 @@
     {
       "label": "test",
       "type": "shell",
-      "command": "dotnet test RateLimiter.sln",
+      "command": "dotnet test RateLimiter.slnx",
       "group": {
         "kind": "test",
         "isDefault": true
       },
+      "problemMatcher": "$msCompile"
+    },
+    {
+      "label": "test (unit, no Docker)",
+      "type": "shell",
+      "command": "dotnet test tests/RateLimiter.Api.UnitTests",
+      "group": "test",
       "problemMatcher": "$msCompile"
     },
     {

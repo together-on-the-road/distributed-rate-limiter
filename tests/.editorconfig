@@ -1,0 +1,8 @@
+# Test code: relax the analyzers that fight common test conventions. Production code keeps the root rules.
+[*.cs]
+# Test names read as sentences: Free_key_gets_429_on_the_11th_request.
+dotnet_diagnostic.CA1707.severity = none
+# xUnit collection fixtures are named *Collection by convention.
+dotnet_diagnostic.CA1711.severity = none
+# Tests compare against fixed invariant strings; locale is not under test.
+dotnet_diagnostic.CA1305.severity = none
