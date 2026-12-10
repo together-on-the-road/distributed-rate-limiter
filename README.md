@@ -1,0 +1,105 @@
+# Distributed API Rate Limiter
+
+Coding task: the rate-limiting layer of a public REST API that runs as several instances behind a load balancer.
+
+> **Status: skeleton.** The infrastructure runs end to end. The rate-limiting logic is still to do: see [What's left](#whats-left).
+
+## Run
+
+```bash
+docker compose up --build
+```
+
+This starts **Redis**, **3 API instances** (`api`, `deploy.replicas: 3`) and an **nginx load balancer** on <http://localhost:8088> (change the port with `LB_PORT=9000 docker compose up`).
+
+```bash
+curl -i -H "X-Api-Key: free-key-1" http://localhost:8088/api/ping
+scripts/ping.sh free-key-1 15     # sequential: status, X-Instance-Id, rate-limit headers
+scripts/burst.sh free-key-1 50    # concurrent: counts status codes (Free → expect 10 × 200, 40 × 429)
+```
+
+`X-Instance-Id` shows which replica served each request, so you can see the balancer spread calls.
+
+## Seed data
+
+From `src/RateLimiter.Api/appsettings.json` (section `RateLimiting`). Validated at startup.
+
+| Plan | Limit | Window | Keys |
+|---|---|---|---|
+| Free | 10 | 1 s | `free-key-1`, `free-key-2` |
+| Pro | 100 | 1 s | `pro-key-1`, `pro-key-2` |
+
+Each key has its own budget; keys on the same plan do not share one.
+
+## Develop and test
+
+```bash
+dotnet build RateLimiter.sln
+dotnet test RateLimiter.sln
+docker run -d --rm --name rl-redis -p 6379:6379 redis:7-alpine   # Redis for a local `dotnet run`
+dotnet run --project src/RateLimiter.Api                         # http://localhost:5129
+```
+
+VS Code: tasks `build`, `test`, `redis on :6379`, `compose up`/`down`. Launch config `RateLimiter.Api (local, needs Redis on :6379)`.
+
+## Layout
+
+```
+src/RateLimiter.Api/
+  Program.cs                          DI, pipeline, GET /api/ping, GET /health
+  Options/RateLimitOptions.cs         plans + keys seed (typed, validated)
+  ApiKeys/ConfigApiKeyStore.cs        key → Plan lookup from seed
+  RateLimiting/IRateLimiter.cs        AcquireAsync(key, plan) → RateLimitDecision
+  RateLimiting/RedisSlidingWindowRateLimiter.cs   TODO: the sliding window
+  RateLimiting/RateLimitingMiddleware.cs          TODO: 401 / headers / 429
+tests/RateLimiter.Tests/
+  PingTests, SeedDataTests            pass
+  RequirementsTests                   skipped: the requirements as a to-do list
+deploy/nginx/nginx.conf               round-robin across api replicas
+docker-compose.yml, Dockerfile
+```
+
+## What's left
+
+- [ ] `RateLimitingMiddleware`: missing or unknown `X-Api-Key` → `401`
+- [ ] `RedisSlidingWindowRateLimiter`: a sliding window (not a fixed one), atomic in Redis, shared by all instances
+- [ ] Headers: `X-RateLimit-Limit` and `X-RateLimit-Remaining` on every valid-key response; `429` + `Retry-After`
+- [ ] An honest `Retry-After`: retrying after it succeeds
+- [ ] `RequirementsTests`: un-skip and implement
+
+---
+
+## The task
+
+### Context
+
+You are building the rate-limiting layer of a public REST API. Clients authenticate with an `X-Api-Key` header, and each key belongs to a plan that defines how many requests it may make. The service runs as multiple instances (at least 3) behind a load balancer.
+
+### Requirements
+
+1. **Plans.** Each ApiKey has its own counter, and the limit comes from its plan (two keys on the same plan do not share a budget):
+   - **Free:** 10 requests per second
+   - **Pro:** 100 requests per second
+
+   Keys and plans can be seeded from a config file or an in-memory store; no admin UI is needed.
+2. **Algorithm.** Implement a Sliding Window. A naive Fixed Window is not acceptable: the limit must hold over any rolling period, not only over windows aligned to the clock.
+3. **Distribution.** The limit for a key must be enforced consistently, no matter which instance serves a request.
+4. **Response headers.** Every response to a request with a valid key carries `X-RateLimit-Limit` and `X-RateLimit-Remaining`. A `429 Too Many Requests` response also carries `Retry-After`.
+5. **Endpoint and errors.** Expose one simple endpoint, `GET /api/ping` returning `200`. It serves as the example of how to utilize the load balancer: clients call it through the balancer. A missing or unknown key returns `401`.
+
+### Correctness expectations
+
+- The limiter stays correct under concurrent requests: no extra requests slip through a race.
+- Retry-After is honest: a client that waits that long and retries should succeed.
+
+### Out of scope
+
+- **Authentication and key management:** Key lookup (a missing or unknown key returns `401`) is in scope; real authentication is not. Any key from your seed data counts as valid. No key issuance, rotation, expiry or secret storage.
+- **Key and plan administration:** no admin API or UI, and no database for keys and plans. Plans stay fixed while the service runs.
+- **Business logic:** the endpoint does no real work.
+- **Other kinds of limiting:** no per-IP, per-endpoint or global limits.
+- **Operations:** no metrics, tracing, dashboards, HTTPS/TLS, cloud deployment, Kubernetes or CI/CD.
+
+### Deliverable
+
+A link to a GitHub repository with your solution. We must be able to start and test it with `docker compose up`.
