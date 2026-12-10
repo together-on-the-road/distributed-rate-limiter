@@ -2,9 +2,9 @@
 """Owner-approval judge for the `owner-approval` gate (.github/workflows/owner-approval.yml).
 
 Approved when at least one PR conversation comment, written by the owner directly (not through
-a GitHub App acting with the owner's token) and edited by nobody but the owner, contains the PR's current head SHA: all 40 hex characters, or a prefix of at
-least 7 of them, standing as a word of its own. A comment naming an older commit approves nothing,
-so every push needs a fresh comment. A comment someone else edited never counts: anyone with write
+a GitHub App acting with the owner's token) and edited by nobody but the owner, contains the PR's
+current head SHA: all 40 hex characters, or a prefix of at least 12 of them, standing as a word of
+its own. A comment naming an older commit approves nothing, so every push needs a fresh comment. A comment someone else edited never counts: anyone with write
 access (or a workflow token) can edit the owner's comment to name a new commit.
 
 Usage: owner_approval.py <comments.jsonl> <head_sha> <owner_login>
@@ -23,10 +23,13 @@ import json
 import re
 import sys
 
-MIN_PREFIX = 7
+# 12, not git's usual 7: a commit whose sha starts with 7 chosen hex digits takes minutes to
+# generate (about 2**28 tries), so a 7-digit approval could be reused for a crafted later commit.
+# 12 digits take about 2**48 tries.
+MIN_PREFIX = 12
 # A run of hex digits not glued to other word characters (any script): "sha 1a2b3c4d." matches,
 # "x1a2b3c4d" and "é1a2b3c4d" do not.
-_HEX_WORD = re.compile(r"(?<!\w)[0-9a-fA-F]{7,40}(?!\w)")
+_HEX_WORD = re.compile(r"(?<!\w)[0-9a-fA-F]{%d,40}(?!\w)" % MIN_PREFIX)
 _SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -45,7 +48,7 @@ def judge(comments: list[dict], head_sha: str, owner: str) -> tuple[bool, str]:
         raise ValueError(f"head sha is not 40 hex characters: {head_sha!r}")
     if not owner:
         raise ValueError("owner login is empty")
-    short = head_sha[:7]
+    short = head_sha[:MIN_PREFIX]
     for c in comments:
         if not isinstance(c, dict):
             raise ValueError(f"comment is not an object: {c!r}")

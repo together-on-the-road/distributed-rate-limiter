@@ -6,8 +6,9 @@
 #   1. main's ci.yml (build + every test) passed on that commit, run by this workflow;
 #   2. a PR conversation comment by the owner, written by the owner directly (not through an app
 #      acting with the owner's token) and edited by nobody else, names that commit's sha (all
-#      40 characters, or a prefix of at least 7). A new push needs a new comment.
-# While a run checks, the status is pending, so a withdrawn approval stops counting at once.
+#      40 characters, or a prefix of at least 12). A new push needs a new comment.
+# Each run first sets the status to pending, so a withdrawn approval stops counting as soon as a
+# runner picks the run up (seconds to a minute), not after the CI re-run.
 #
 # pull_request_target and issue_comment always run main's copy of this file, so a PR cannot change
 # the gate. PR code runs only inside the `checks` jobs: read-only token, no secrets, fresh
@@ -49,16 +50,16 @@ jobs:
     outputs:
       sha: ${{ steps.pr.outputs.sha }}
     steps:
-      # The mbs-linux image has no gh; Ubuntu's signed archive does.
-      - run: sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh
+      # curl and jq, not gh: installing gh would delay the pending status by a minute.
       - id: pr
         env:
-          GH_TOKEN: ${{ github.token }}
+          TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
         run: |
           set -euo pipefail
           # Read live, never from the event payload; a 40-hex check keeps the output inert.
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          sha=$(curl -fsS -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -r .head.sha)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - id: app
@@ -69,14 +70,16 @@ jobs:
           permission-statuses: write
       - name: Post pending as the App
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TOKEN: ${{ steps.app.outputs.token }}
           SHA: ${{ steps.pr.outputs.sha }}
         run: |
           set -euo pipefail
-          gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
-            -f state=pending -f context=owner-approval \
-            -f description="checking: main's CI on this commit, then the owner's sha comment" \
-            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null
+          jq -n --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{
+              state: "pending", context: "owner-approval", target_url: $url,
+              description: "checking: main'"'"'s CI on this commit, then the owner'"'"'s sha comment"}' |
+            curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.github+json" --data-binary @- \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/statuses/$SHA"
 
   # main's ci.yml on the PR head. No secrets are passed; the token is read-only.
   checks:
@@ -169,10 +172,8 @@ jobs:
           # "unknown", which the judge rejects; its own comment event re-runs the gate anyway.
           gh api --paginate "$repo/issues/$PR/comments" \
             --jq '.[] | {id, via_app: .performed_via_github_app.slug}' > "$t/rest.jsonl"
-          jq -c --slurpfile rest "$t/rest.jsonl" '
-            . as $c | [$rest[] | select(.id == $c.id)] as $m
-            | del(.id) + {via_app: (if ($m | length) == 1 then $m[0].via_app else "unknown" end)}
-          ' "$t/gql.jsonl" > "$t/comments.jsonl"
+          jq -c --slurpfile rest "$t/rest.jsonl" -f .github/scripts/join_comments.jq "$t/gql.jsonl" \
+            > "$t/comments.jsonl"
           set +e
           description=$(python3 .github/scripts/owner_approval.py "$t/comments.jsonl" "$HEAD_SHA" "$OWNER_LOGIN")
           code=$?
