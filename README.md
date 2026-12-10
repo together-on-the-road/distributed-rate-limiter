@@ -121,7 +121,8 @@ deploy/nginx/nginx.conf               round-robin across the api replicas
 scripts/ping.sh, scripts/burst.sh     call the API through the balancer
 scripts/e2e.sh                        the task's requirements end to end against docker compose
 scripts/verify.sh                     local gate: build, all tests, gate script tests, e2e
-CLAUDE.md, .claude/                   instructions for coding agents; hooks that format edited C# and block
+CLAUDE.md, .claude/                   instructions for coding agents; hooks that format edited C#, apply its
+                                      IDE suggestions at the end of a turn, and block
                                       gh commands that would approve or merge as the owner
 .github/workflows/                    ci.yml (build + all tests), owner-approval.yml (merge gate)
 .github/scripts/                      owner_approval.py (the gate's judge) and its tests

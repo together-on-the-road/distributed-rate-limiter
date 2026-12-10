@@ -25,7 +25,8 @@ Tools: .NET 10 SDK, Docker, python3, curl 7.66+, perl. Integration tests start R
 starts its own compose project on a free port and removes it. Both need Docker running.
 
 `.claude/hooks/format.sh` formats every `.cs` file you edit (whitespace, by `.editorconfig`); verify checks
-the rest (style, using order). Keep `.editorconfig` as the one source of style.
+the rest (style, using order). At the end of each turn `.claude/hooks/cleanup.sh` applies the IDE suggestions
+(unnecessary usings and the like) to the `.cs` files changed since HEAD. Keep `.editorconfig` as the one source of style.
 
 ## Done means
 
