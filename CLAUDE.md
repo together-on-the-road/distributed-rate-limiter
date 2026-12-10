@@ -21,7 +21,7 @@ dotnet test tests/RateLimiter.Api.UnitTests    # unit tests only, no Docker
 dotnet format RateLimiter.slnx                 # format all C# by .editorconfig
 ```
 
-Tools: .NET 10 SDK, Docker, python3, curl 7.66+, perl. Integration tests start Redis through Testcontainers; e2e
+Tools: .NET 10 SDK, Docker, python3, jq, curl 7.68+, perl. Integration tests start Redis through Testcontainers; e2e
 starts its own compose project on a free port and removes it. Both need Docker running.
 
 `.claude/hooks/format.sh` formats every `.cs` file you edit (whitespace, by `.editorconfig`); verify checks

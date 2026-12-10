@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # PreToolUse hook (Bash). gh here is logged in as the repo owner, so a PR comment naming the head sha posted by an
-# agent would count as the owner's approval in the merge gate (README, "CI and merging into main"). Block merging,
+# agent would count as the owner's approval in the merge gate (CONTRIBUTING.md). Block merging,
 # approving and commenting on PRs; the owner does those. Exit 2 = block, with the reason on stderr.
 # Best effort: a regex over the command line, so it errs towards blocking and can't see through shell variables.
 cmd=$(python3 -c 'import json, sys; print(json.load(sys.stdin).get("tool_input", {}).get("command", ""))' 2>/dev/null) || exit 0

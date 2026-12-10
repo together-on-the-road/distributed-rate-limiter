@@ -4,7 +4,7 @@
 # port, so it doesn't touch a `docker compose up` you already have running, and removes it on exit (also on
 # failure or Ctrl-C).
 #
-# Usage: scripts/e2e.sh              needs docker (compose v2), curl 7.66+, perl
+# Usage: scripts/e2e.sh              needs docker (compose v2), curl 7.68+, perl
 #        KEEP=1 scripts/e2e.sh       leave the stack running afterwards
 # Exit:  0 all checks passed, 1 a check failed, 2 the stack did not start, 130/143 interrupted.
 set -uo pipefail
@@ -231,14 +231,14 @@ else
     || fail "1.05 s after the last of them: 10 × 200 again" "got $ok2 × 200 (the window is not 1 s?)"
 fi
 
-section "Redis unreachable: fail closed (README)"
+section "Redis unreachable: fail closed (design choice, not a task requirement)"
 compose stop redis >/dev/null 2>&1
 # The Redis client gives up on a lost connection after its 5 s command timeout, so allow more than that per call.
 codes=""; t0=$(now)
-for i in 1 2; do read -r s _ _ _ a <<<"$(CALL_TIMEOUT=15 call pro-key-2)"; codes="$codes $s"; done
-[ "$codes" = " 503 503" ] && [ "$a" = 1 ] \
-  && pass "Redis stopped → 503, Retry-After: 1, never an unlimited 200 ($(calc "$(now) - $t0")s for 2 calls)" \
-  || fail "Redis stopped → 503 with Retry-After: 1" "statuses:$codes, Retry-After $a"
+for i in 1 2; do read -r s _ l r a <<<"$(CALL_TIMEOUT=15 call pro-key-2)"; codes="$codes $s"; done
+[ "$codes" = " 503 503" ] && [ "$l" = 100 ] && [ "$r" = 0 ] && [ "$a" = 1 ] \
+  && pass "Redis stopped → 503, Limit 100, Remaining 0, Retry-After: 1, never an unlimited 200 ($(calc "$(now) - $t0")s for 2 calls)" \
+  || fail "Redis stopped → 503 with Limit 100, Remaining 0, Retry-After: 1" "statuses:$codes, limit $l, remaining $r, Retry-After $a"
 compose start redis >/dev/null 2>&1
 for i in $(seq 1 30); do read -r s _ _ _ _ <<<"$(call pro-key-2)"; [ "$s" = 200 ] && break; sleep 1; done
 [ "$s" = 200 ] && pass "Redis back → 200 again (after ~${i}s)" || fail "Redis back → 200 again" "still $s after 30 s"

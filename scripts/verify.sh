@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The project's gate: formatting, then what CI runs (build with warnings as errors, every unit and integration test, the merge
 # gate's own tests), then the end-to-end check against docker compose (scripts/e2e.sh).
-# Usage: scripts/verify.sh            everything; needs the .NET 10 SDK, Docker, python3, curl, perl
+# Usage: scripts/verify.sh            everything; needs the .NET 10 SDK, Docker, python3, jq, curl 7.68+, perl
 #        scripts/verify.sh --fast     skip the e2e step
 set -euo pipefail
 cd "$(dirname "$0")/.."
