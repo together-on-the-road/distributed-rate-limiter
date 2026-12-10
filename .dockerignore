@@ -3,3 +3,6 @@
 .git
 .vscode
 tests
+scripts
+deploy
+*.md

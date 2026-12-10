@@ -1,7 +1,7 @@
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.Options;
-using RateLimiter.Api.Options;
+using RateLimiter.Api.Configuration;
 
 namespace RateLimiter.Api.ApiKeys;
 

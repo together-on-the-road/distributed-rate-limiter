@@ -2,8 +2,9 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using RateLimiter.Api.ApiKeys;
 
-namespace RateLimiter.Tests;
+namespace RateLimiter.Api.UnitTests.ApiKeys;
 
+/// <summary>The seed in appsettings.json resolves each key to its plan (Free 10/s, Pro 100/s).</summary>
 public sealed class SeedDataTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
 {
     private IApiKeyStore Store => factory.Services.GetRequiredService<IApiKeyStore>();

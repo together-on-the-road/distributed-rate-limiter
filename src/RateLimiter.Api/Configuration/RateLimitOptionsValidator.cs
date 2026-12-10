@@ -1,6 +1,6 @@
 using Microsoft.Extensions.Options;
 
-namespace RateLimiter.Api.Options;
+namespace RateLimiter.Api.Configuration;
 
 /// <summary>
 /// Fails startup on bad seed data: a plan with a non-positive limit or window, or a key pointing at a plan

@@ -4,8 +4,11 @@
 #
 # Success needs both, for the PR's current head commit:
 #   1. main's ci.yml (build + every test) passed on that commit, run by this workflow;
-#   2. a PR conversation comment by the owner names that commit's sha (all 40 characters, or a
-#      prefix of at least 7). A new push needs a new comment.
+#   2. a PR conversation comment by the owner, written by the owner directly (not through an app
+#      acting with the owner's token) and edited by nobody else, names that commit's sha (all
+#      40 characters, or a prefix of at least 12). A new push needs a new comment.
+# Each run first sets the status to pending, so a withdrawn approval stops counting as soon as a
+# runner picks the run up (seconds to a minute), not after the CI re-run.
 #
 # pull_request_target and issue_comment always run main's copy of this file, so a PR cannot change
 # the gate. PR code runs only inside the `checks` jobs: read-only token, no secrets, fresh
@@ -35,26 +38,48 @@ env:
   OWNER_LOGIN: aliaksei-smaliuk
 
 jobs:
+  # Reads the head and, before anything else, sets owner-approval to pending on it: an approval
+  # that was just withdrawn (comment deleted or edited) must stop counting now, not after CI.
   head:
     # issue_comment fires for issues too; only PR comments matter.
     if: github.event_name == 'pull_request_target' || github.event.issue.pull_request
     runs-on: [self-hosted, mbs-linux]
     timeout-minutes: 10
+    # Deployment branch policy: main only (the App key, for the pending status).
+    environment: owner-approval-gate
     outputs:
       sha: ${{ steps.pr.outputs.sha }}
     steps:
-      # The mbs-linux image has no gh; Ubuntu's signed archive does.
-      - run: sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh
+      # curl and jq, not gh: installing gh would delay the pending status by a minute.
       - id: pr
         env:
-          GH_TOKEN: ${{ github.token }}
+          TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
         run: |
           set -euo pipefail
           # Read live, never from the event payload; a 40-hex check keeps the output inert.
-          sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          sha=$(curl -fsS -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/$PR" | jq -r .head.sha)
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.GATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GATE_APP_PRIVATE_KEY }}
+          permission-statuses: write
+      - name: Post pending as the App
+        env:
+          TOKEN: ${{ steps.app.outputs.token }}
+          SHA: ${{ steps.pr.outputs.sha }}
+        run: |
+          set -euo pipefail
+          jq -n --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" '{
+              state: "pending", context: "owner-approval", target_url: $url,
+              description: "checking: main'"'"'s CI on this commit, then the owner'"'"'s sha comment"}' |
+            curl -fsS -o /dev/null -X POST -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.github+json" --data-binary @- \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/statuses/$SHA"
 
   # main's ci.yml on the PR head. No secrets are passed; the token is read-only.
   checks:
@@ -112,8 +137,43 @@ jobs:
           gh api "$repo/pulls/$PR" --jq '.head.sha + " " + .base.ref' > "$t/pr-before.txt"
           read -r HEAD_SHA BASE_REF < "$t/pr-before.txt"
           [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          # One JSON object per line, so bodies with odd characters stay intact.
-          gh api --paginate "$repo/issues/$PR/comments" --jq '.[] | {user: .user.login, body}' > "$t/comments.jsonl"
+          # One JSON object per line, so bodies with odd characters stay intact. GraphQL, for each
+          # comment's edit history: a comment someone else edited does not count. A history longer
+          # than one page gets a null editor, which the judge treats as someone else.
+          # shellcheck disable=SC2016 # $owner etc. are GraphQL variables, not shell ones
+          gh api graphql --paginate \
+            -F owner="${GITHUB_REPOSITORY%/*}" -F name="${GITHUB_REPOSITORY#*/}" -F number="$PR" \
+            -f query='
+              query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+                repository(owner: $owner, name: $name) {
+                  pullRequest(number: $number) {
+                    comments(first: 50, after: $endCursor) {
+                      pageInfo { hasNextPage endCursor }
+                      nodes {
+                        databaseId
+                        author { login }
+                        editor { login }
+                        body
+                        userContentEdits(first: 100) { pageInfo { hasNextPage } nodes { editor { login } } }
+                      }
+                    }
+                  }
+                }
+              }' \
+            --jq '.data.repository.pullRequest.comments.nodes[] | {
+                id: .databaseId,
+                user: .author.login,
+                editor: .editor.login,
+                editors: ([.userContentEdits.nodes[] | .editor.login]
+                          + (if .userContentEdits.pageInfo.hasNextPage then [null] else [] end)),
+                body}' > "$t/gql.jsonl"
+          # The app a comment was posted through (an app holding the owner's token can comment as
+          # the owner) is only in REST; joined by id. A comment missing from either read gets
+          # "unknown", which the judge rejects; its own comment event re-runs the gate anyway.
+          gh api --paginate "$repo/issues/$PR/comments" \
+            --jq '.[] | {id, via_app: .performed_via_github_app.slug}' > "$t/rest.jsonl"
+          jq -c --slurpfile rest "$t/rest.jsonl" -f .github/scripts/join_comments.jq "$t/gql.jsonl" \
+            > "$t/comments.jsonl"
           set +e
           description=$(python3 .github/scripts/owner_approval.py "$t/comments.jsonl" "$HEAD_SHA" "$OWNER_LOGIN")
           code=$?
@@ -149,7 +209,7 @@ jobs:
           printf '%s' "$HEAD_SHA" > "$t/verdict-sha"
           printf '%s' "$state" > "$t/verdict-state"
           printf '%s' "${description:0:140}" > "$t/verdict-description"
-      # A token that can only post commit statuses, used for this one POST.
+      # A token that can only post commit statuses, used for one POST below.
       - id: app
         if: always()
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -157,14 +217,28 @@ jobs:
           client-id: ${{ vars.GATE_APP_CLIENT_ID }}
           private-key: ${{ secrets.GATE_APP_PRIVATE_KEY }}
           permission-statuses: write
+      # A run being cancelled (a newer event superseded it) may have judged already: it posts only
+      # failure, never its verdict, and the newer run posts the real one.
+      - name: Superseded, so post failure
+        if: cancelled()
+        run: printf failure > "$RUNNER_TEMP/verdict-state" && printf '%s' "superseded by a newer event; wait for the newest gate run" > "$RUNNER_TEMP/verdict-description"
       - name: Post the owner-approval status as the App
         if: always()
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          READ_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP"
           [[ "$(cat "$t/verdict-sha")" =~ ^[0-9a-f]{40}$ ]]
+          # Last look before posting: if the head moved since the judge read it, this verdict is
+          # about an old commit; success there is harmless (the ruleset checks the new head) but say so.
+          live=$(GH_TOKEN="$READ_TOKEN" gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha || echo unknown)
+          if [ "$live" != "$(cat "$t/verdict-sha")" ] && [ "$(cat "$t/verdict-state")" = success ]; then
+            printf failure > "$t/verdict-state"
+            printf '%s' "head moved during the check; wait for the newer run" > "$t/verdict-description"
+          fi
           gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$(cat "$t/verdict-sha")" \
             -f state="$(cat "$t/verdict-state")" -f context=owner-approval \
             -f description="$(cat "$t/verdict-description")" \
