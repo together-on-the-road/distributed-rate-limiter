@@ -1,6 +1,7 @@
-# Build and every test, on the owner's self-hosted runners only (label mbs-linux: a fresh
-# Ubuntu 24.04 VM per job, with Docker, so the integration tests start their own Redis through
-# Testcontainers). No secrets, read-only token.
+# Build and every test, on the owner's self-hosted runners only: label mbs-linux, served by the
+# org's runner groups mbs-private and tdl-private, a fresh per-job runner (Ubuntu 24.04, with
+# Docker, so the integration tests start their own Redis through Testcontainers). No secrets,
+# read-only token.
 #
 # The `ci` check of this file's own pull_request run uses the PR's copy of this file. The gate
 # (owner-approval.yml) also calls main's copy of this file on the PR head; that call is the one
@@ -60,7 +61,13 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           files=("$RUNNER_TEMP"/test-results/*.trx)
-          if [ ${#files[@]} = 0 ]; then echo "no test results"; exit 0; fi
+          # Every test project in the solution must have run, and run at least one test: a project
+          # dropped from the solution or a test step that silently found nothing fails the job.
+          expected=$(dotnet sln list | grep -cE '^tests[/\\].+\.csproj$' || true)
+          echo "test projects in the solution: $expected, result files: ${#files[@]}"
+          if [ "$expected" = 0 ] || [ "${#files[@]}" != "$expected" ]; then
+            echo "::error::expected one test result per test project ($expected), got ${#files[@]}"; exit 1
+          fi
           {
             echo "| Test run | Total | Passed | Failed | Skipped |"
             echo "|---|---|---|---|---|"
@@ -75,9 +82,11 @@ jobs:
           name = ut.attrib["storage"].replace("\\", "/").rsplit("/", 1)[-1] if ut is not None else sys.argv[1]
           skipped = int(c["total"]) - int(c["executed"])
           print(f"| {name} | {c['total']} | {c['passed']} | {c['failed']} | {skipped} |")
+          if int(c["passed"]) == 0:
+              sys.exit(f"{name}: no test passed")
           EOF
             done
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY" # pipefail: a failed python3 above still fails the step
 
   gate-script:
     name: gate script tests

@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Owner-approval judge for the `owner-approval` gate (.github/workflows/owner-approval.yml).
 
-Approved when at least one PR conversation comment, written by the owner, contains the PR's
-current head SHA: all 40 hex characters, or a prefix of at least 7 of them, standing as a word of
-its own. A comment naming an older commit approves nothing, so every push needs a fresh comment.
+Approved when at least one PR conversation comment, written by the owner and last edited by
+nobody but the owner, contains the PR's current head SHA: all 40 hex characters, or a prefix of at
+least 7 of them, standing as a word of its own. A comment naming an older commit approves nothing,
+so every push needs a fresh comment. A comment someone else edited never counts: anyone with write
+access (or a workflow token) can edit the owner's comment to name a new commit.
 
 Usage: owner_approval.py <comments.jsonl> <head_sha> <owner_login>
-  comments.jsonl: one JSON object per line, {"user": <login>, "body": <text>}, as the API returns
-  them now (an edited comment has its new body; a deleted one is gone).
+  comments.jsonl: one JSON object per line, {"user": <author login>, "editor": <login of the last
+  editor, or null if never edited>, "editors": [<login or null for every entry of the comment's
+  edit history>], "body": <text>}, as the API returns them now (an edited comment has its new body;
+  a deleted one is gone).
 Prints a one-line verdict (fit for a commit status description). Exit 0 = approved, 1 = not, 2 = bad input.
 Standard library only, so it runs on a bare runner image.
 """
@@ -19,8 +23,9 @@ import re
 import sys
 
 MIN_PREFIX = 7
-# A run of hex digits not glued to other word characters: "sha 1a2b3c4d." matches, "x1a2b3c4d" does not.
-_HEX_WORD = re.compile(r"(?<![0-9A-Za-z_])[0-9a-fA-F]{7,40}(?![0-9A-Za-z_])")
+# A run of hex digits not glued to other word characters (any script): "sha 1a2b3c4d." matches,
+# "x1a2b3c4d" and "é1a2b3c4d" do not.
+_HEX_WORD = re.compile(r"(?<!\w)[0-9a-fA-F]{7,40}(?!\w)")
 _SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -41,11 +46,20 @@ def judge(comments: list[dict], head_sha: str, owner: str) -> tuple[bool, str]:
         raise ValueError("owner login is empty")
     short = head_sha[:7]
     for c in comments:
+        if not isinstance(c, dict):
+            raise ValueError(f"comment is not an object: {c!r}")
+        if "editor" not in c or not isinstance(c.get("editors"), list):
+            raise ValueError("comment lacks editor (null when never edited) or editors (a list)")
         user, body = c.get("user"), c.get("body")
         # Logins compare case-insensitively on GitHub; the API returns the canonical spelling anyway.
-        if isinstance(user, str) and isinstance(body, str) and user.lower() == owner.lower():
-            if names_sha(body, head_sha):
-                return True, f"approved by {owner} for {short}"
+        if not (isinstance(user, str) and isinstance(body, str) and user.lower() == owner.lower()):
+            continue
+        # Anyone else in the edit history (a deleted account shows as null) may have written the sha.
+        editors = list(c["editors"]) + ([] if c["editor"] is None else [c["editor"]])
+        if any(not (isinstance(e, str) and e.lower() == owner.lower()) for e in editors):
+            continue
+        if names_sha(body, head_sha):
+            return True, f"approved by {owner} for {short}"
     return False, f"waiting for {owner} to comment the head sha {short} on the PR"
 
 

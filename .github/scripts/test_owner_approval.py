@@ -16,8 +16,8 @@ OLD = "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b"
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "owner_approval.py")
 
 
-def c(body, user=OWNER):
-    return {"user": user, "body": body}
+def c(body, user=OWNER, editor=None, editors=()):
+    return {"user": user, "editor": editor, "editors": list(editors), "body": body}
 
 
 class Judge(unittest.TestCase):
@@ -77,6 +77,40 @@ class Judge(unittest.TestCase):
     def test_one_matching_comment_among_others_approves(self):
         self.assertTrue(self.approved([c("first look"), c(HEAD, user="someone-else"), c(f"ok {HEAD[:9]}")]))
 
+    def test_owner_comment_edited_by_owner_approves(self):
+        self.assertTrue(self.approved([c(HEAD, editor=OWNER, editors=[OWNER, OWNER])]))
+
+    def test_owner_comment_edited_by_someone_else_blocks(self):
+        # Anyone with write access, or a PR workflow's token, can edit the owner's comment to name a new head.
+        self.assertFalse(self.approved([c(HEAD, editor="someone-else", editors=[OWNER, "someone-else"])]))
+        self.assertFalse(self.approved([c(HEAD, editor="github-actions[bot]", editors=[OWNER, "github-actions[bot]"])]))
+
+    def test_someone_else_anywhere_in_edit_history_blocks(self):
+        # The owner editing last does not clear an earlier foreign edit.
+        self.assertFalse(self.approved([c(HEAD, editor=OWNER, editors=[OWNER, "someone-else", OWNER])]))
+
+    def test_deleted_account_in_edit_history_blocks(self):
+        self.assertFalse(self.approved([c(HEAD, editor=None, editors=[None])]))
+        self.assertFalse(self.approved([c(HEAD, editor=OWNER, editors=[None])]))
+
+    def test_comment_without_edit_fields_is_bad_input(self):
+        for bad in [{"user": OWNER, "body": HEAD}, {"user": OWNER, "editor": None, "body": HEAD},
+                    {"user": OWNER, "editor": None, "editors": None, "body": HEAD}]:
+            with self.assertRaises(ValueError):
+                judge([bad], HEAD, OWNER)
+
+    def test_non_object_comment_is_bad_input(self):
+        for bad in [[HEAD], None, 42]:
+            with self.assertRaises(ValueError):
+                judge([bad], HEAD, OWNER)
+
+    def test_sha_glued_to_non_ascii_letter_blocks(self):
+        self.assertFalse(self.approved([c("\u00e9" + HEAD[:7]), c(HEAD[:7] + "\u0436")]))
+
+    def test_sha_in_markup_approves(self):
+        for body in [f"`{HEAD[:7]}`", f"**{HEAD}**", f"https://github.com/o/r/commit/{HEAD}", f"sha:{HEAD[:8]}"]:
+            self.assertTrue(self.approved([c(body)]), body)
+
     def test_bad_head_sha_raises(self):
         for bad in ["", HEAD[:39], HEAD + "a", "g" * 40]:
             with self.assertRaises(ValueError):
@@ -103,6 +137,7 @@ class Cli(unittest.TestCase):
         self.assertEqual(self.run_cli([c(OLD)]).returncode, 1)
         self.assertEqual(self.run_cli([], head="nope").returncode, 2)
         self.assertEqual(self.run_cli(None, raw="{not json\n").returncode, 2)
+        self.assertEqual(self.run_cli(None, raw="[1, 2]\n").returncode, 2)
 
     def test_odd_bodies_survive_jsonl(self):
         r = self.run_cli([c(f"line1\nline2 \"quoted\" {HEAD[:7]}\n☃")])
